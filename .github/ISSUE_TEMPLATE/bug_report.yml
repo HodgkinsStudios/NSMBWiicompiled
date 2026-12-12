@@ -58,8 +58,8 @@ body:
     attributes:
       label: Log file
       description: |
-        Drag and drop `nsmbw_data\NSMBWCompiled.log` (next to the exe) into this box.
-        Attach the whole file from the run where the problem happened; don't paste a snippet.
+        Attach the relevant `nsmbw_data/NSMBWCompiled.log` from the application data directory.
+        Check for personal paths or sensitive information first.
     validations:
       required: true
 
@@ -72,11 +72,21 @@ body:
   - type: input
     id: os
     attributes:
-      label: Windows version
-      placeholder: e.g. Windows 11 24H2
+      label: Operating system and version
+      placeholder: e.g. Ubuntu 26.04 or Windows 11 24H2
     validations:
       required: true
 
+  - type: input
+    id: cpu
+    attributes:
+      label: CPU and build target
+      placeholder: e.g. Intel N4500, x86-64-v2
+  - type: input
+    id: disc-revision
+    attributes:
+      label: Disc ID and revision
+      placeholder: e.g. SMNE01 revision 2 (E2)
   - type: input
     id: gpu
     attributes:

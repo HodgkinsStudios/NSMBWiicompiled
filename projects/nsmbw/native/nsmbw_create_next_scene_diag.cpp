@@ -58,7 +58,9 @@
 
 #include <aurora/gfx.h>
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 
 namespace {
 constexpr uint32_t kOtherSceneFlgAddr = NSMBW_VA(0x80428A46u);
@@ -66,7 +68,7 @@ constexpr uint32_t kNextSceneAddr = NSMBW_VA(0x80428A40u);
 constexpr uint32_t kNowSceneAddr = NSMBW_VA(0x80428A42u);
 constexpr uint32_t kOldSceneAddr = NSMBW_VA(0x80428A44u);
 constexpr uint32_t kParaAddr = NSMBW_VA(0x8042A328u);
-constexpr uint32_t kSceneInvalid = 0x2EEu;
+constexpr uint32_t kSceneInvalid = NSMBW_BY_W(NSMBW_BY_K(0x2EEu, 0x2F0u), 0x2F0u);
 constexpr uint32_t kDBaseCreateRootAddr = NSMBW_VA(0x8006C6C0u);
 constexpr uint32_t kGroupTypeScene = 1u;
 // dInfo_c::m_startGameInfo (NSMBW-Decomp syms.txt); StartGameInfo_s has mGameMode at +8 (u32),
@@ -118,6 +120,14 @@ extern "C" uint32_t g_nsmbwCurrentScenePtr = 0;
 
 extern "C" uint32_t CreateNextScene_Diag_800E1ED0()
 {
+    // dSys calls this immediately before the game object's update loop.
+    static const bool logPacing = std::getenv("NSMBW_LOG_FRAME_PACING") != nullptr;
+    if (logPacing) {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+        std::fprintf(stderr, "[nsmbw][guest-frame] t_ns=%lld scene=%u\n",
+                     static_cast<long long>(stamp), g_nsmbwCurrentSceneProfile);
+    }
     const uint8_t otherSceneFlg = Memory::Read8(kOtherSceneFlgAddr);
     const uint16_t nextScene = Memory::Read16(kNextSceneAddr);
 

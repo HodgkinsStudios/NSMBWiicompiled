@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
@@ -141,6 +142,8 @@ enum class BufferMapState {
   Mapped,
 };
 static std::atomic s_mappingState{BufferMapState::Unmapped};
+static std::mutex s_mappingMutex;
+static std::condition_variable s_mappingChanged;
 static wgpu::Limits g_cachedLimits;
 // Advanced once per logical frame in the seal prologue, under the renderer GPU mutex and with the
 // producer blocked, so every later reader sees a value that no longer moves.
@@ -1037,21 +1040,53 @@ void map_staging_buffer() {
   g_stagingBuffers[currentStagingBuffer].MapAsync(
       wgpu::MapMode::Write, 0, StagingBufferSize, wgpu::CallbackMode::AllowSpontaneous,
       [](wgpu::MapAsyncStatus status, wgpu::StringView message) {
-        if (status == wgpu::MapAsyncStatus::CallbackCancelled || status == wgpu::MapAsyncStatus::Aborted) {
+        const bool cancelled =
+            status == wgpu::MapAsyncStatus::CallbackCancelled || status == wgpu::MapAsyncStatus::Aborted;
+        if (cancelled) {
           Log.warn("Buffer mapping {}: {}", magic_enum::enum_name(status), message);
-          s_mappingState.store(BufferMapState::Unmapped, std::memory_order_release);
-          return;
+        } else {
+          ASSERT(status == wgpu::MapAsyncStatus::Success, "Buffer mapping failed: {} {}",
+                 magic_enum::enum_name(status), message);
         }
-        ASSERT(status == wgpu::MapAsyncStatus::Success, "Buffer mapping failed: {} {}", magic_enum::enum_name(status),
-               message);
-        s_mappingState.store(BufferMapState::Mapped, std::memory_order_release);
+        {
+          // Publish under the wait mutex so a callback cannot race the waiter's transition to sleep.
+          std::lock_guard lock(s_mappingMutex);
+          s_mappingState.store(cancelled ? BufferMapState::Unmapped : BufferMapState::Mapped,
+                               std::memory_order_release);
+        }
+        s_mappingChanged.notify_one();
       });
+}
+
+static void log_staging_wait(uint64_t polls, std::chrono::steady_clock::duration elapsed) noexcept {
+  static uint32_t samples = 0;
+  static uint64_t totalPolls = 0;
+  static std::chrono::steady_clock::duration totalTime{};
+  static std::chrono::steady_clock::duration maxTime{};
+  ++samples;
+  totalPolls += polls;
+  totalTime += elapsed;
+  maxTime = std::max(maxTime, elapsed);
+  if (samples == 120) {
+    std::fprintf(stderr, "[aurora][staging-wait] maps=%u polls=%llu total_us=%lld max_us=%lld\n", samples,
+                 static_cast<unsigned long long>(totalPolls),
+                 static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(totalTime).count()),
+                 static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(maxTime).count()));
+    samples = 0;
+    totalPolls = 0;
+    totalTime = {};
+    maxTime = {};
+  }
 }
 
 static bool begin_frame_impl(bool clearEfb) {
   ZoneScoped;
   {
     ZoneScopedN("Wait for buffer map");
+    static const bool busyPoll = AURORA_ENV("AURORA_STAGING_BUSY_POLL") != nullptr;
+    static const bool logWait = AURORA_ENV("AURORA_LOG_STAGING_WAIT") != nullptr;
+    const auto waitStart = logWait ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    uint64_t polls = 0;
     map_staging_buffer();
     while (true) {
       const auto mappingState = s_mappingState.load(std::memory_order_acquire);
@@ -1070,6 +1105,19 @@ static bool begin_frame_impl(bool clearEfb) {
         return false;
       }
       g_instance.ProcessEvents();
+      ++polls;
+      if (!busyPoll && s_mappingState.load(std::memory_order_acquire) == BufferMapState::Mapping) {
+        // Some backends advance pending maps through ProcessEvents. Poll again after a bounded
+        // wait, or wake early when a spontaneous callback (including cancellation) completes it.
+        // Do not call Dawn while holding this mutex because ProcessEvents itself can run the callback.
+        std::unique_lock lock(s_mappingMutex);
+        s_mappingChanged.wait_for(lock, std::chrono::microseconds(200), [] {
+          return s_mappingState.load(std::memory_order_acquire) != BufferMapState::Mapping;
+        });
+      }
+    }
+    if (logWait) {
+      log_staging_wait(polls, std::chrono::steady_clock::now() - waitStart);
     }
   }
   g_recordingSnapshotSlot = currentStagingBuffer;
@@ -1547,6 +1595,9 @@ static void render_pass_impl(const wgpu::RenderPassEncoder& pass, const std::vec
 static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEncoder& cmd, int32_t interpolatedFrame,
                         bool finalize) {
   ZoneScoped;
+  static const bool logCopyBindings = AURORA_ENV("AURORA_LOG_COPY_BINDINGS") != nullptr;
+  tex_copy_conv::BindGroupCache copyBindings;
+  copyBindings.measure = logCopyBindings;
   // Palette conversions, MSAA resolves and EFB copies depend on sealed frame state, not on the
   // interpolation weight, so encode them on the native render and let replay slots sample them.
   const bool encodeTextureBakes = interpolatedFrame < 0;
@@ -1700,9 +1751,9 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
           .forceOpaqueAlpha = passInfo.resolveForceOpaqueAlpha,
       };
       if (passInfo.resolveNeedsConversion) {
-        tex_copy_conv::run(cmd, convReq);
+        tex_copy_conv::run(cmd, convReq, &copyBindings);
       } else if (passInfo.resolveNeedsShaderSampling) {
-        tex_copy_conv::blit(cmd, convReq);
+        tex_copy_conv::blit(cmd, convReq, &copyBindings);
       } else {
         const wgpu::TexelCopyTextureInfo src{
             .texture = resolveSourceTexture,
@@ -1744,7 +1795,7 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
                                        .uniformRange = op.uniformRange,
                                        .dst = op.dst,
                                        .sampleFilter = tex_copy_conv::SampleFilter::Linear,
-                                   });
+                                   }, &copyBindings);
           continue;
         }
         if (op.src->format != op.dst->format || op.dstX + op.src->size.width > op.dst->size.width ||
@@ -1768,6 +1819,10 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
         }
       }
     }
+  }
+  if (logCopyBindings && copyBindings.requested != 0) {
+    std::fprintf(stderr, "[aurora][copy-bindings] requested=%u created=%u cpu_ns=%llu\n",
+                 copyBindings.requested, copyBindings.created, static_cast<unsigned long long>(copyBindings.cpuNanos));
   }
   gpu_timing::end_encode(cmd);
   if (finalize) {

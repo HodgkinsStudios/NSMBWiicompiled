@@ -8,6 +8,7 @@
 #include "../gx/gx_fmt.hpp"
 
 #include <absl/container/flat_hash_map.h>
+#include <chrono>
 
 #include "texture_convert.hpp"
 
@@ -372,6 +373,7 @@ static wgpu::BindGroupLayout g_bindGroupLayout;
 static wgpu::BindGroupLayout g_depthBindGroupLayout;
 static wgpu::Sampler g_nearestSampler;
 static wgpu::Sampler g_linearSampler;
+static bool g_reuseBindGroups = false;
 static absl::flat_hash_map<GXTexFmt, wgpu::RenderPipeline> g_pipelines;
 static wgpu::RenderPipeline g_blitPipeline;
 
@@ -427,7 +429,10 @@ static wgpu::RenderPipeline create_pipeline(const ConvPipeline& conv, const std:
 bool needs_conversion(const GXTexFmt fmt) { return g_pipelines.contains(fmt); }
 
 void initialize() {
-  static constexpr std::array bindGroupLayoutEntries{
+  // Bind-group reuse cuts CPU allocation work, but both controlled software
+  // Vulkan runs spent longer waiting to acquire a surface texture with it.
+  g_reuseBindGroups = AURORA_ENV("AURORA_REUSE_EFB_BIND_GROUPS") != nullptr;
+  const std::array bindGroupLayoutEntries{
       wgpu::BindGroupLayoutEntry{
           .binding = 0,
           .visibility = wgpu::ShaderStage::Fragment,
@@ -451,17 +456,18 @@ void initialize() {
           .buffer =
               wgpu::BufferBindingLayout{
                   .type = wgpu::BufferBindingType::Uniform,
+                  .hasDynamicOffset = g_reuseBindGroups,
               },
       },
   };
-  static constexpr wgpu::BindGroupLayoutDescriptor bindGroupLayoutDescriptor{
+  const wgpu::BindGroupLayoutDescriptor bindGroupLayoutDescriptor{
       .label = "TexCopyConv Bind Group Layout",
       .entryCount = bindGroupLayoutEntries.size(),
       .entries = bindGroupLayoutEntries.data(),
   };
   g_bindGroupLayout = g_device.CreateBindGroupLayout(&bindGroupLayoutDescriptor);
 
-  static constexpr std::array depthBindGroupLayoutEntries{
+  const std::array depthBindGroupLayoutEntries{
       wgpu::BindGroupLayoutEntry{
           .binding = 0,
           .visibility = wgpu::ShaderStage::Fragment,
@@ -477,10 +483,11 @@ void initialize() {
           .buffer =
               wgpu::BufferBindingLayout{
                   .type = wgpu::BufferBindingType::Uniform,
+                  .hasDynamicOffset = g_reuseBindGroups,
               },
       },
   };
-  static constexpr wgpu::BindGroupLayoutDescriptor depthBindGroupLayoutDescriptor{
+  const wgpu::BindGroupLayoutDescriptor depthBindGroupLayoutDescriptor{
       .label = "TexCopyConv Depth Bind Group Layout",
       .entryCount = depthBindGroupLayoutEntries.size(),
       .entries = depthBindGroupLayoutEntries.data(),
@@ -527,9 +534,8 @@ void shutdown() {
   g_linearSampler = {};
 }
 
-static void execute(const wgpu::CommandEncoder& cmd, const ConvRequest& req, const wgpu::RenderPipeline& pipeline) {
-  wgpu::BindGroup bindGroup;
-  if (gx::is_depth_format(req.fmt)) {
+static wgpu::BindGroup create_bind_group(const ConvRequest& req, const wgpu::Sampler& sampler, bool depth) {
+  if (depth) {
     const std::array bindGroupEntries{
         wgpu::BindGroupEntry{
             .binding = 0,
@@ -538,7 +544,7 @@ static void execute(const wgpu::CommandEncoder& cmd, const ConvRequest& req, con
         wgpu::BindGroupEntry{
             .binding = 1,
             .buffer = g_uniformBuffer,
-            .offset = req.uniformRange.offset,
+            .offset = g_reuseBindGroups ? 0u : req.uniformRange.offset,
             .size = req.uniformRange.size,
         },
     };
@@ -547,33 +553,64 @@ static void execute(const wgpu::CommandEncoder& cmd, const ConvRequest& req, con
         .entryCount = bindGroupEntries.size(),
         .entries = bindGroupEntries.data(),
     };
-    bindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
-  } else {
-    const auto& sampler = req.sampleFilter == SampleFilter::Linear ? g_linearSampler : g_nearestSampler;
-    const std::array bindGroupEntries{
-        wgpu::BindGroupEntry{
-            .binding = 0,
-            .sampler = sampler,
-        },
-        wgpu::BindGroupEntry{
-            .binding = 1,
-            .textureView = req.srcView,
-        },
-        wgpu::BindGroupEntry{
-            .binding = 2,
-            .buffer = g_uniformBuffer,
-            .offset = req.uniformRange.offset,
-            .size = req.uniformRange.size,
-        },
-    };
-    const wgpu::BindGroupDescriptor bindGroupDescriptor{
-        .layout = g_bindGroupLayout,
-        .entryCount = bindGroupEntries.size(),
-        .entries = bindGroupEntries.data(),
-    };
-    bindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
+    return g_device.CreateBindGroup(&bindGroupDescriptor);
   }
+  const std::array bindGroupEntries{
+      wgpu::BindGroupEntry{
+          .binding = 0,
+          .sampler = sampler,
+      },
+      wgpu::BindGroupEntry{
+          .binding = 1,
+          .textureView = req.srcView,
+      },
+      wgpu::BindGroupEntry{
+          .binding = 2,
+          .buffer = g_uniformBuffer,
+          .offset = g_reuseBindGroups ? 0u : req.uniformRange.offset,
+          .size = req.uniformRange.size,
+      },
+  };
+  const wgpu::BindGroupDescriptor bindGroupDescriptor{
+      .layout = g_bindGroupLayout,
+      .entryCount = bindGroupEntries.size(),
+      .entries = bindGroupEntries.data(),
+  };
+  return g_device.CreateBindGroup(&bindGroupDescriptor);
+}
 
+static wgpu::BindGroup get_bind_group(const ConvRequest& req, BindGroupCache* cache) {
+  const bool depth = gx::is_depth_format(req.fmt);
+  const auto& sampler = req.sampleFilter == SampleFilter::Linear ? g_linearSampler : g_nearestSampler;
+  const WGPUSampler samplerKey = depth ? nullptr : sampler.Get();
+  if (!cache || (!g_reuseBindGroups && !cache->measure)) return create_bind_group(req, sampler, depth);
+  ++cache->requested;
+  if (g_reuseBindGroups) {
+    for (const auto& entry : cache->entries) {
+      if (entry.group && entry.view == req.srcView.Get() && entry.sampler == samplerKey &&
+          entry.uniforms == g_uniformBuffer.Get() && entry.uniformSize == req.uniformRange.size) {
+        return entry.group;
+      }
+    }
+  }
+  ++cache->created;
+  auto group = create_bind_group(req, sampler, depth);
+  if (g_reuseBindGroups) {
+    cache->entries[cache->next] = {req.srcView.Get(), g_uniformBuffer.Get(), samplerKey, req.uniformRange.size, group};
+    cache->next = (cache->next + 1) % cache->entries.size();
+  }
+  return group;
+}
+
+static void execute(const wgpu::CommandEncoder& cmd, const ConvRequest& req, const wgpu::RenderPipeline& pipeline,
+                    BindGroupCache* cache) {
+  using Clock = std::chrono::steady_clock;
+  const bool measure = cache && cache->measure;
+  const auto start = measure ? Clock::now() : Clock::time_point{};
+  const auto bindGroup = get_bind_group(req, cache);
+  if (measure) {
+    cache->cpuNanos += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+  }
   const std::array colorAttachments{
       wgpu::RenderPassColorAttachment{
           .view = req.dst->attachmentTextureView,
@@ -593,19 +630,25 @@ static void execute(const wgpu::CommandEncoder& cmd, const ConvRequest& req, con
   }
   const auto pass = cmd.BeginRenderPass(&renderPassDescriptor);
   pass.SetPipeline(pipeline);
-  pass.SetBindGroup(0, bindGroup);
+  if (g_reuseBindGroups) {
+    pass.SetBindGroup(0, bindGroup, 1, &req.uniformRange.offset);
+  } else {
+    pass.SetBindGroup(0, bindGroup);
+  }
   pass.Draw(3);
   pass.End();
 }
 
-void run(const wgpu::CommandEncoder& cmd, const ConvRequest& req) {
+void run(const wgpu::CommandEncoder& cmd, const ConvRequest& req, BindGroupCache* cache) {
   const auto it = g_pipelines.find(req.fmt);
   if (it == g_pipelines.end()) {
     Log.fatal("No copy conversion pipeline for format {}", static_cast<int>(req.fmt));
   }
-  execute(cmd, req, it->second);
+  execute(cmd, req, it->second, cache);
 }
 
-void blit(const wgpu::CommandEncoder& cmd, const ConvRequest& req) { execute(cmd, req, g_blitPipeline); }
+void blit(const wgpu::CommandEncoder& cmd, const ConvRequest& req, BindGroupCache* cache) {
+  execute(cmd, req, g_blitPipeline, cache);
+}
 
 } // namespace aurora::gfx::tex_copy_conv

@@ -33,6 +33,7 @@
 #include "system_bridge.h"
 #include "timebase_contract.h"
 #include "guest_flat_memory.h"
+#include "guest_frame_wait.h"
 #include "posix_memory_fault.h"
 
 #include <aurora/aurora.h>
@@ -225,8 +226,8 @@ void SeedLowMemDefaults() {
     g_dvdFstReservedBase = ipcBufLo - kDvdFstReserveSize;
     // "SMNP" (PAL) / "SMNE" (USA), from each disc header. The runtime derives the NAND title from
     // this word (RuntimeHle::CurrentGameCode, esp.cpp), so it also picks the save folder.
-    constexpr uint32_t kGameCode = NSMBW_BY_VERSION(0x534D4E50u, 0x534D4E45u);
-    constexpr uint32_t kMakerDiscVersion = 0x30310001u; // "01" maker, disc 0, version 1 (Rev 1)
+    constexpr uint32_t kGameCode = NSMBW_BY_W(NSMBW_BY_K(NSMBW_BY_J1(NSMBW_BY_J2(NSMBW_BY_VERSION(0x534D4E50u, 0x534D4E45u), 0x534D4E4Au), 0x534D4E4Au), 0x534D4E4Bu), 0x534D4E57u);
+    constexpr uint32_t kMakerDiscVersion = NSMBW_BY_W(NSMBW_BY_K(NSMBW_BY_P2(NSMBW_BY_J2(0x30310001u, 0x30310002u), 0x30310002u), 0x30310000u), 0x30310000u); // maker, disc and revision
     // Same retail-vs-NDEV test as OS__GetConsoleType_8019f33c (os_init.cpp) - kept in sync so a
     // guest read of this field and a guest call to OSGetConsoleType() never disagree.
     constexpr uint32_t kRetailMem2Size = 64u * 1024u * 1024u;
@@ -423,7 +424,7 @@ void RunAuroraLogCallback(AuroraLogLevel level, const char* module, const char* 
 }
 
 // The game's NAND save folder: its title ID's low word as hex text (the game code, "SMNP" / "SMNE").
-constexpr const char* kSaveTitleDir = NSMBW_BY_VERSION("534d4e50", "534d4e45");
+constexpr const char* kSaveTitleDir = NSMBW_BY_W(NSMBW_BY_K(NSMBW_BY_J1(NSMBW_BY_J2(NSMBW_BY_VERSION("534d4e50", "534d4e45"), "534d4e4a"), "534d4e4a"), "534d4e4b"), "534d4e57");
 
 std::filesystem::path NsmbwDataDir() {
 #if !defined(_WIN32)
@@ -1338,6 +1339,10 @@ int NsmbwGameMain() {
 
     CpuContextScope cpuScope(&cpu);
 
+    const auto* waitTiming = AURORA_ENV("NSMBW_FRAME_WAIT_TIMING");
+    GuestFrameWaitTimingScope frameWaitTiming(windowOpened && waitTiming != nullptr &&
+        std::string_view(waitTiming) == "1" && AURORA_ENV("NSMBW_SKIP_FRAME_WAIT_TIMING") == nullptr);
+
     // Deliberately NOT run here any more. main.dol's .ctors and the four REL _prolog()s all
     // write guest BSS, and NSMBW's own __start (0x80004050) calls __init_data (0x80004250) which
     // memsets BSS clean at 0x80004600 - so anything initialized before the entry point was wiped
@@ -1360,6 +1365,7 @@ int NsmbwGameMain() {
 #endif
     try {
         InvokeIndirectCpu(kNsmbwEntryAddress, &cpu);
+        GuestFrameWaitTimingScope::RethrowPendingError();
         diagFinished.store(true, std::memory_order_relaxed);
     } catch (const Memory::AccessViolation& ex) {
         diagFinished.store(true, std::memory_order_relaxed);

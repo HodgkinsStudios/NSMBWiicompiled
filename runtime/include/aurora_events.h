@@ -1,5 +1,6 @@
 #pragma once
 
+#include "guest_frame_wait.h"
 #include "settings_overlay.h"
 #include "runtime_config.h"
 
@@ -150,7 +151,9 @@ inline void ApplyPendingMkwDynamicAspectSurface() {
 }
 
 inline bool BeginAuroraFrame() {
-    if (!aurora_begin_frame()) {
+    const bool begun = aurora_begin_frame();
+    GuestFrameWaitTimingScope::RethrowPendingError();
+    if (!begun) {
         return false;
     }
     ApplyPendingMkwDynamicAspectSurface();
@@ -159,5 +162,6 @@ inline bool BeginAuroraFrame() {
 
 // Poll Aurora events and update cached window/framebuffer dimensions.
 inline void UpdateAuroraAndProcessEvents() {
+    GuestFrameWaitTimingScope::RethrowPendingError();
     ProcessAuroraEvents(aurora_update());
 }

@@ -4,18 +4,53 @@
 
 ---
 
-**New Super Mario Bros. Wii as a native Windows game.** Play the PAL or USA version in high resolution, widescreen or ultrawide, at up to 240 fps, in any language your disc has, with keyboard or any gamepad, Dolphin HD texture packs, any character and up to four players. No emulator needed.
+**New Super Mario Bros. Wii as a native PC game.** Play in high resolution, widescreen or ultrawide, at up to 240 fps, in any language your disc has, with keyboard or any gamepad, Dolphin HD texture packs, any character and up to four players. No emulator needed.
 
 <p align="center">
   <img src="docs/images/hero.jpg" alt="The title screen in widescreen at high resolution" width="800">
 </p>
 
-**[Download the latest release](https://github.com/ral1009/NSMBWiicompiled/releases/latest)**
+**[Download the latest upstream release](https://github.com/ral1009/NSMBWiicompiled/releases/latest)**
 
 > [!IMPORTANT]
-> This download contains no game assets: no levels, graphics, music or sound. You need your own copy of the game, dumped from the **PAL disc (SMNP01) or the USA disc (SMNE01), revision 1**. Other versions will not work. Please don't ask for game files.
+> The upstream release described here contains no game assets: no levels, graphics, music or sound. You need your own copy of the game, dumped from the **PAL disc (SMNP01) or the USA disc (SMNE01), revision 1**. The development fork also supports building the additional revisions listed below from your own discs. Please do not request game files.
+
+## Development fork status
+
+This is **HodgkinsStudios' development fork** of [ral1009/NSMBWiicompiled](https://github.com/ral1009/NSMBWiicompiled), building on the original project and [RivierGrullon's native Linux contribution (#7)](https://github.com/ral1009/NSMBWiicompiled/pull/7). The integrated source is intended to support focused upstream contributions. The original credits, licensing and upstream release link remain unchanged.
+
+> [!NOTE]
+> This is a source-development branch, not an official upstream release. Build locally from your own legally dumped discs. No original disc images, extracted game data, generated translations, saves or locally compiled game libraries are distributed by this fork. Changes are being prepared for focused upstream review.
+
+### Regional compatibility
+
+| Region | Disc ID | Revision | Source target | Linux hardware playtest¹ |
+| --- | --- | ---: | --- | --- |
+| Europe (PAL) | `SMNP01` | 1 | `P1` (existing) | Pass |
+| Europe (PAL) | `SMNP01` | 2 | `P2` | Pass |
+| USA | `SMNE01` | 1 | `E1` (existing) | Pass |
+| USA | `SMNE01` | 2 | `E2` | Pass |
+| Japan | `SMNJ01` | 1 | `J1` | Pass |
+| Japan | `SMNJ01` | 2 | `J2` | Pass |
+| Korea | `SMNK01` | 0 | `K` | Pass |
+| Asia / Taiwan | `SMNW01` | 0 | `W` | Pass |
+
+¹ **8/8 targeted revisions**: the fork maintainer reports completing the game 100% on each revision on Linux hardware, including all minigames, multiplayer, save/load, correct visuals/audio and smooth gameplay (December 12, 2026). These are maintainer-reported playtests, not independent certification or measured performance benchmarks. See [regional verification](docs/REGIONAL_SUPPORT.md) for the distinct automated and native smoke-test evidence, limitations and save identities.
+
+The fork extends native Linux building and importing, revision-specific PowerPC address mapping and runtime support, and shared runtime fixes. The regional build driver accepts ISO, WBFS, RVZ and extracted DATA directories; the actual J1 RVZ import, gameplay and cached re-import were tested. ZIP/7z containers must be extracted first. Exact disc revision and matching native library selection are checked; there is no cross-region executable fallback.
+
+### Build and test on Linux
+
+Install the Linux prerequisites and follow the [regional build guide](docs/BUILDING.md#regional-linux-source-builds). Build each target from your own disc and required reference discs. For example, the existing interactive E2-only helper is:
+
+```bash
+bash build_nsmbw_linux.sh --isa v2
+```
+
+For other revisions (and reference-verified E2), use `projects/nsmbw/tools/build_from_disc_linux.py`. Choose `v2` for compatible older x86-64 CPUs or `v3` only on a CPU supporting the full x86-64-v3 feature set. Preserve separate test profiles and build directories. The experimental local-build/packaging safeguards remain in place while upstream review and wider platform verification are pending.
 
 ## Contents
+- [Development fork status](#development-fork-status)
 - [System requirements](#system-requirements)
 - [How to install](#how-to-install)
 - [Features](#features)
@@ -27,6 +62,8 @@
 - [Credits](#credits)
 
 ## System requirements
+
+The following requirements describe the upstream Windows release. For native Linux and additional regional source builds, see [Development fork status](#development-fork-status).
 - Windows 10 or 11, 64-bit
 - A 64-bit CPU with SSE4.2: Intel Nehalem (2008) or newer, AMD Bulldozer (2011) or newer. CPUs with AVX2 (Intel Haswell or newer, any AMD Ryzen) run the faster build; older ones get a compatibility build automatically (see [Known issues](#known-issues))
 - A GPU with Direct3D 12 or Vulkan; integrated graphics work (see [FAQ](#faq))
@@ -34,6 +71,8 @@
 - Your own dump of the PAL or USA disc (revision 1) as `.rvz`, `.iso` or `.wbfs`. Dolphin's [ripping guide](https://dolphin-emu.org/docs/guides/ripping-games/) explains how to dump a disc from a Wii.
 
 ## How to install
+
+For the upstream Windows release:
 1. Download the zip from the [releases page](https://github.com/ral1009/NSMBWiicompiled/releases/latest) and extract all of it into its own folder.
 2. Run `NSMBWCompiled.exe`.
 3. In the setup window, pick your disc image. It is extracted once into a `disc` folder next to the game, which takes a few seconds. You can also pick a folder you already extracted with Dolphin. The window shows which version it found (PAL or USA).
@@ -43,6 +82,8 @@
 Later launches go straight to the game.
 
 ## Features
+
+The features below describe the original project. The integrated fork retains these features; see the [regional test evidence](docs/REGIONAL_SUPPORT.md) for the scope of maintainer playtests and independent verification.
 
 ### An options menu that looks like it belongs
 Press **F10**, or choose **Options** in the pause menu or the world-map menu. The menu uses the game's own windows, buttons, fonts, animations and sounds.
@@ -61,7 +102,7 @@ Press **F10**, or choose **Options** in the pause menu or the world-map menu. Th
 To quit: press **+** (keyboard: **=** or **Esc**) twice on the title screen (the first press shows a prompt), select **Quit game** twice in the options menu, or close the window. Progress since your last save is lost, as on the Wii.
 
 ### Your disc's languages
-Choose **Language** in the options menu (System) and restart: English, French, German, Spanish or Italian, whichever your disc has (the PAL disc has all five, the USA disc English, French and Spanish). The options menu follows the same language.
+Choose **Language** in the options menu (System) and restart: English, French, German, Spanish or Italian, whichever your PAL/USA disc has. The Japanese, Korean and Taiwanese builds use their original regional game resources. Some added native menu text retains an English fallback; the original game text is not replaced.
 
 ### Title screen biomes
 The title screen's flat grass level can be desert, snow, beach, forest, mountain, sky, lava, underground or underwater, each with its world's own background and lighting. By default a random one is picked each time the title loads; choose one, or Grass for the original, under **Title screen** in the options menu (System).
@@ -129,7 +170,9 @@ Defaults; change them in **Options → Controls**.
 | Options menu | Back + Start (- and +) | F10 |
 | Switch options tab | LB / RB | Q / E |
 
-## Future Plans
+## Future plans
+
+Upstream roadmap (retained for context; not a fork release promise):
 Next release (0.4.0):
 - Riivolution mod support
 - Rumble and gyro tilt on controllers that have them
@@ -139,10 +182,10 @@ Next release (0.4.0):
 - Practice tools: instant restart, level timer, death counter, input display
 
 Later:
-- The other game versions (Japan, Korea, PAL and USA revision 2)
+- Upstream integration and wider platform validation for the additional regional source targets (see [regional compatibility](#regional-compatibility))
 - Full-screen 4:3 and 16:10
 - Extended levels in ultrawide (so narrow rooms show more instead of zooming in)
-- A **released** native Linux [AppImage](https://github.com/ral1009/NSMBWiicompiled/pull/7) (by RivierGrullon). The experimental launcher and AppImage can already be built from source ([docs/BUILDING.md](docs/BUILDING.md#native-linux--appimage-experimental)) and reached level 1-1 on Bazzite, but releases are Windows-only for now; use Proton in the meantime (see [FAQ](#faq))
+- A released native Linux [AppImage](https://github.com/ral1009/NSMBWiicompiled/pull/7) (by RivierGrullon). Experimental native builds already work from source; LeRatierBretonnien verified a PAL revision 1 level in [#17](https://github.com/ral1009/NSMBWiicompiled/pull/17). The fork extends this work.
 - Android and Mac
 
 ## Known issues
@@ -150,34 +193,34 @@ Later:
 - **21:9 is experimental.** It shows more of each level and of the world map, with the HUD at the screen edges and the world unstretched. Rooms narrower than the 21:9 view (most bonus rooms and some pipe rooms) are zoomed in so their walls reach the screen edges; the camera scrolls up and down in them, so a little of the ceiling is off screen until you climb. Aspect ratio changes apply after a restart. 16:10 is not supported (it uses 16:9 with thin bars); 4:3 is the game's own mode, with black bars above and below.
 - **5K and 6K are not available with frame interpolation on**, because they ran badly on the hardware tested.
 - **No Wii Remote support.** Use a keyboard or gamepad.
-- Only the PAL and USA discs, revision 1, are supported.
+- The fork supports local source builds for the eight revisions listed above; this does not change the upstream release. Experimental packaging gates are intentionally retained.
 - **v0.3.0 and earlier deleted a disc image kept inside the game's `disc` folder** when you picked it (issue #10, fixed in 0.3.1). If you used one of those versions that way, re-copy the image.
 - **With an HD texture pack, text is only in HD in English.** Each language has its own font files, and packs are made for the English ones.
-- **The USA version is newer and less tested than PAL.** Please report anything that differs from the PAL version.
-- **The compatibility build for CPUs without AVX2 has not been tested on such a CPU yet.** It is chosen automatically; please report how it runs.
+- Please report any regional differences to the fork, including the exact disc ID/revision, host OS, ISA and reproduction steps.
+- **CPU compatibility:** the earlier E2 v2 build was played on non-AVX2 Linux hardware. The launcher selects compatible libraries automatically; not every ISA/OS combination has been tested.
 
 ## FAQ
 
 #### Is this an emulator?
-No. The game's code was translated ahead of time into a normal Windows program (static recompilation), the same approach as [WiiCompiled](https://github.com/patchzyy/Wiicompiled) for Mario Kart Wii. The game's assets still come from your disc.
+No. The game's code was translated ahead of time into a native PC program (static recompilation), the same approach as [WiiCompiled](https://github.com/patchzyy/Wiicompiled) for Mario Kart Wii. The game's assets still come from your disc.
 
 #### Which versions of the game work?
-The PAL release (SMNP01) and the USA release (SMNE01), both revision 1. The game's code differs slightly between versions, so each has its own translated program in the zip, and the game picks the one that matches your disc. Japanese, Korean and other revisions are not supported yet.
+The upstream release linked above supports PAL and USA revision 1. This development fork has source-build targets for all eight revisions in the [regional compatibility table](#regional-compatibility). Each revision requires its own locally translated game library; matching is based on the disc header, not the filename.
 
 #### Where are my saves and settings?
-In `%LOCALAPPDATA%\WiiCompiled\`: settings in `Config.toml`, controls in `nsmbw_controls.ini`, and the save in `NAND\title\00010004\534d4e50\wiimj2d.sav` (PAL) or `...\534d4e45\wiimj2d.sav` (USA); the two versions keep separate saves. To keep everything inside the game folder instead, put an empty file named `portable.txt` next to `NSMBWCompiled.exe`. Saves and settings then go to a `UserData` folder there.
+On Windows, `%LOCALAPPDATA%\WiiCompiled\`; on native Linux, `$XDG_DATA_HOME/WiiCompiled` (default `~/.local/share/WiiCompiled`). Settings are in `Config.toml`, controls in `nsmbw_controls.ini`, and saves in `NAND/title/00010004/<title-id>/wiimj2d.sav`. Each region retains its original Wii title ID; revisions within a region share that identity. Back up existing saves before switching revisions. See [regional save identities](docs/REGIONAL_SUPPORT.md#save-data). An empty `portable.txt` beside the launcher selects writable local `UserData` mode.
 
 #### It runs slowly on my laptop. What should I change?
 Lower the resolution first. On an Intel Iris Xe laptop (measured before the presets were renamed), 528p and 792p held 180 fps with frame interpolation, 1056p held 120 and 2112p held 60; pick the preset at or below the height that suits you. Keep the game window in front, since a covered window can run noticeably slower.
 
 #### Does it run on Linux or the Steam Deck?
-Run the Windows version through Proton or Wine; it uses Vulkan there by default. It has not been tested on a Steam Deck. An experimental native Linux launcher and AppImage can be built from source ([docs/BUILDING.md](docs/BUILDING.md#native-linux--appimage-experimental)); RivierGrullon got it to the title, world map and level 1-1 on Bazzite with the USA disc, and LeRatierBretonnien got a PAL rev 1 build to a level. No Linux release is shipped yet, and the compatibility build and the Steam Deck are still untested.
+Native Linux x86-64 source builds are available in this fork, including all eight regional targets. The upstream Windows release can also run through Proton or Wine. RivierGrullon verified the USA build to level 1-1 on Bazzite, and LeRatierBretonnien verified a PAL revision 1 level. Full AppImage and Steam Deck validation are pending.
 
 #### Something broke. Where is the log?
-`nsmbw_data\NSMBWCompiled.log` next to the game. Include it if you [open an issue](https://github.com/ral1009/NSMBWiicompiled/issues).
+For the upstream release, see `nsmbw_data\NSMBWCompiled.log`. On native Linux it is under `$XDG_DATA_HOME/WiiCompiled/nsmbw_data/` (default `~/.local/share/WiiCompiled/nsmbw_data/`). Report experimental fork issues to [this fork](https://github.com/HodgkinsStudios/NSMBWiicompiled/issues); report upstream release issues to [upstream](https://github.com/ral1009/NSMBWiicompiled/issues). Review logs for personal information before sharing.
 
 ## Building from source
-You don't need to build anything to play. To build the port yourself or work on it, see [docs/BUILDING.md](docs/BUILDING.md).
+You don't need to build the upstream Windows release to play. Testing this development fork requires building from source. To build the port yourself or work on it, see [docs/BUILDING.md](docs/BUILDING.md).
 
 ## Credits
 - [WiiCompiled](https://github.com/patchzyy/Wiicompiled), the Mario Kart Wii recompilation this port is built on
@@ -185,6 +228,7 @@ You don't need to build anything to play. To build the port yourself or work on 
 - [Dolphin](https://github.com/dolphin-emu/dolphin)'s `DolphinTool`, which extracts your disc image (GPLv2+)
 - Button prompt art: [Kenney's Input Prompts](https://kenney.nl/assets/input-prompts) (CC0)
 - Contributors: RivierGrullon (native Linux launcher, [#7](https://github.com/ral1009/NSMBWiicompiled/pull/7)), ElAmine01 (language option, [#11](https://github.com/ral1009/NSMBWiicompiled/pull/11)), LeRatierBretonnien (Linux config check, smoke-test script and boot crash fix, [#17](https://github.com/ral1009/NSMBWiicompiled/pull/17))
+- Fork development: HodgkinsStudios (native Linux build and launcher improvements, additional regional revisions, disc import improvements, and shared runtime work; based on the upstream work above)
 - Repository art (Will be added to game): [POOTERMAN](https://www.deviantart.com/pooterman)
 
-This is a student project, made with AI assistance. Licensed under [GPL-3.0](LICENSE); third-party licenses are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The upstream project is a student project, made with AI assistance. HodgkinsStudios fork development also uses AI assistance and is intended for eventual upstream review. Licensed under [GPL-3.0](LICENSE); third-party licenses are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

@@ -1281,3 +1281,34 @@ Not fixed, or fixed by a guess. Listed so the scope split later does not miss th
 - Presenter creep on the world map (2026-11-15): the presenter's GPU wait climbs 0.02 -> ~1.8 ms and Present 0.2 -> ~3.8 ms over ~30 s, then stays until a scene change. Not the refresh mismatch (it ramps with Match display too), not textures/caches, GPU work, GPU clock or present mode. With fixed 180 FPS it makes groups late (11 one-period slides in 240 s); with Match display there were none. Cause unknown.
 - Options menu (2026-10-29): the map window's final position, the lighter outlines, the prompts inside the window and the X / Z key migration are built but not yet seen on screen.
 - Player 1 character (2026-11-15): not yet seen - a file saved with a non-Mario player 1 started from the title, the other players' map models in multiplayer (0x808EB7D0), the custom-TPL Mario portrait in the selector, and USA with the selector overrides. The selector voices (0x80771090, 0x807A1B60) are checked by log only, not by ear; Free Mode / Coin Battle with the "1" voice skip are untested.
+
+
+## 2026-12-06 — development fork: Linux and E2 portability
+
+### Ubuntu static SDL3 link failure
+- **Symptom:** Linking the E2 compatibility game shared library failed with `R_X86_64_PC32` relocations from the system static SDL3 library.
+- **Root cause:** The selected system archive was not suitable for inclusion in the position-independent game library.
+- **Fix:** Select vendor SDL3 3.4.4, static linkage and PIC in the Linux build helpers. The maintainer subsequently reported playable Ubuntu E2 v2 gameplay.
+- **Scope:** General (Linux build portability).
+
+### E2 character selection addresses
+- **Symptom:** Earlier candidate stopped before progressing through character selection.
+- **Root cause:** E2 state ID addresses differed from the mapped E1/P1 values (see [E2 mapping verification](E2_SUPPORT.md#mapping-verification)).
+- **Fix:** Revision-specific corrections in `projects/nsmbw/native/nsmbw_p1_character.cpp`, based on inspected PPC operands. The candidate reached opening cutscene, map and World 1-1.
+- **Scope:** NSMBW-specific (E2; broader regression pending).
+
+## 2026-12-09 — development fork: E2 runtime fixes
+
+### E2 world-map Start crash
+
+- **Symptom**. Pressing Wii + on the world map could call guest address zero from LR `0x8015FBA8`.
+- **Root cause**. Three native map-menu state IDs pointed at the wrong E2 REL data. The linked original `lis` and `addi` operands identify each state's actual address.
+- **Fix**. Audit those operands with the E2 relocations applied and check the revision-specific state mappings when generating candidate tables.
+- **Scope**. NSMBW USA revision 2. Verified with the real Linux v2 world-map menu, Star Coins, Options, Save and course entry.
+
+### E2 first-run Options close crash
+
+- **Symptom**. Closing automatically opened first-run Options could call guest address zero from LR `0x8026628C` during startup.
+- **Root cause**. The guest audio manager pointer existed before its pause and sound-handler state was ready.
+- **Fix**. Keep the first-run overlay on the boot path and perform its normal settings and hold sequence without calling guest menu sounds or audio pause/resume. Regular Options uses the guest audio lifecycle.
+- **Scope**. Verified with the E2 first-run Linux v2 profile and subsequent title boot.

@@ -14,6 +14,7 @@ extern std::atomic<uint64_t> g_finalizeInterpolationMaxNanos;
 #include "gx/fifo.hpp"
 #include "gx/shader_info.hpp"
 #include "imgui.hpp"
+#include "presentation_deadline.hpp"
 #include "webgpu/gpu.hpp"
 #include <webgpu/webgpu_cpp.h>
 #endif
@@ -47,6 +48,7 @@ extern std::atomic<uint64_t> g_finalizeInterpolationMaxNanos;
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -86,7 +88,8 @@ struct PresentTimingSample {
 };
 
 std::mutex g_presentTimingMutex;
-std::array<PresentTimingSample, 512> g_presentTimingSamples{};
+constexpr size_t kPresentTimingCapacity = 512;
+std::array<PresentTimingSample, kPresentTimingCapacity> g_presentTimingSamples{};
 size_t g_presentTimingWriteIndex = 0;
 size_t g_presentTimingSampleCount = 0;
 std::optional<PresentClock::time_point> g_lastSuccessfulPresent;
@@ -140,14 +143,23 @@ void wait_until_precise(PresentClock::time_point deadline) noexcept {
   }
 }
 
-void record_successful_present(bool, uint32_t,
-                               std::chrono::nanoseconds,
-                               std::chrono::nanoseconds,
-                               std::chrono::nanoseconds,
-                               std::chrono::nanoseconds,
-                               std::chrono::nanoseconds,
-                               std::chrono::nanoseconds, bool duplicated,
-                               uint32_t, std::chrono::nanoseconds) noexcept {
+struct PresentPhaseTimes {
+  std::chrono::nanoseconds surfaceLock;
+  std::chrono::nanoseconds acquire;
+  std::chrono::nanoseconds acquireWait;
+  std::chrono::nanoseconds surfaceAcquire;
+  std::chrono::nanoseconds encode;
+  std::chrono::nanoseconds finish;
+  std::chrono::nanoseconds submit;
+  std::chrono::nanoseconds scheduleWait;
+  std::chrono::nanoseconds present;
+  std::chrono::nanoseconds total;
+};
+
+void record_successful_present(bool interpolated, uint32_t logicalFrame, const PresentPhaseTimes& times,
+                               bool duplicated,
+                               uint32_t slidPeriods, std::chrono::nanoseconds lateBy,
+                               size_t obsoleteJobs) noexcept {
   const auto now = PresentClock::now();
   std::chrono::nanoseconds interval{};
   {
@@ -165,23 +177,40 @@ void record_successful_present(bool, uint32_t,
     g_presentTimingSampleCount = std::min(g_presentTimingSampleCount + 1, g_presentTimingSamples.size());
     ++g_totalPresentCount;
   }
+  // Use the same timestamp as the FPS counter. Write after releasing its lock so
+  // an opt-in trace cannot delay the game thread's timing snapshots.
+  static const bool logTimes = AURORA_ENV("AURORA_LOG_PRESENT_TIMES") != nullptr;
+  if (logTimes && interval.count() > 0) {
+    const auto ns = [](auto duration) {
+      return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
+    };
+    std::fprintf(stderr,
+                 "[aurora][frame] t_ns=%lld interval_ns=%lld frame=%u interp=%u duplicate=%u "
+                 "acquire_ns=%lld encode_ns=%lld finish_ns=%lld submit_ns=%lld present_ns=%lld total_ns=%lld "
+                 "slid=%u late_ns=%lld surface_lock_ns=%lld acquire_wait_ns=%lld surface_acquire_ns=%lld "
+                 "schedule_wait_ns=%lld obsolete_jobs=%zu\n",
+                 ns(now.time_since_epoch()), ns(interval), logicalFrame,
+                 static_cast<unsigned>(interpolated), static_cast<unsigned>(duplicated),
+                 ns(times.acquire), ns(times.encode), ns(times.finish), ns(times.submit), ns(times.present),
+                 ns(times.total), slidPeriods, ns(lateBy), ns(times.surfaceLock), ns(times.acquireWait),
+                 ns(times.surfaceAcquire), ns(times.scheduleWait), obsoleteJobs);
+  }
 }
 
 AuroraPresentTiming snapshot_present_timing() noexcept {
   constexpr auto kWindow = std::chrono::seconds(1);
   const auto cutoff = PresentClock::now() - kWindow;
-  std::vector<double> milliseconds;
+  std::array<double, kPresentTimingCapacity> milliseconds;
+  size_t sampleCount = 0;
   uint64_t totalPresentCount = 0;
   size_t newMotionSamples = 0;
   {
     std::lock_guard lock(g_presentTimingMutex);
     totalPresentCount = g_totalPresentCount;
-    milliseconds.reserve(g_presentTimingSampleCount);
     for (size_t i = 0; i < g_presentTimingSampleCount; ++i) {
       const auto& sample = g_presentTimingSamples[i];
       if (sample.presentedAt >= cutoff && sample.interval.count() > 0) {
-        milliseconds.push_back(
-            std::chrono::duration<double, std::milli>(sample.interval).count());
+        milliseconds[sampleCount++] = std::chrono::duration<double, std::milli>(sample.interval).count();
         if (!sample.duplicated) {
           ++newMotionSamples;
         }
@@ -191,31 +220,32 @@ AuroraPresentTiming snapshot_present_timing() noexcept {
 
   AuroraPresentTiming result{
       .totalPresentCount = totalPresentCount,
-      .sampleCount = static_cast<uint32_t>(milliseconds.size()),
+      .sampleCount = static_cast<uint32_t>(sampleCount),
   };
-  if (milliseconds.empty()) {
+  if (sampleCount == 0) {
     return result;
   }
 
+  const auto samples = std::span(milliseconds).first(sampleCount);
   double totalMilliseconds = 0.0;
-  for (const double value : milliseconds) {
+  for (const double value : samples) {
     totalMilliseconds += value;
   }
-  result.averageFrameTimeMs = totalMilliseconds / static_cast<double>(milliseconds.size());
+  result.averageFrameTimeMs = totalMilliseconds / static_cast<double>(sampleCount);
   result.framesPerSecond = result.averageFrameTimeMs > 0.0 ? 1000.0 / result.averageFrameTimeMs : 0.0;
   // Duplicated presentation slots keep the presented cadence but carry no new
   // motion; scale them out so this reads as the rate the eye actually sees.
   result.effectiveFramesPerSecond =
       result.framesPerSecond *
-      (static_cast<double>(newMotionSamples) / static_cast<double>(milliseconds.size()));
-  for (const double value : milliseconds) {
+      (static_cast<double>(newMotionSamples) / static_cast<double>(sampleCount));
+  for (const double value : samples) {
     const double difference = value - result.averageFrameTimeMs;
     result.jitterMs += difference * difference;
   }
-  result.jitterMs = std::sqrt(result.jitterMs / static_cast<double>(milliseconds.size()));
-  std::sort(milliseconds.begin(), milliseconds.end());
-  result.p95FrameTimeMs =
-      milliseconds[static_cast<size_t>(std::floor(static_cast<double>(milliseconds.size() - 1) * 0.95))];
+  result.jitterMs = std::sqrt(result.jitterMs / static_cast<double>(sampleCount));
+  const auto p95 = samples.begin() + static_cast<size_t>(std::floor(static_cast<double>(sampleCount - 1) * 0.95));
+  std::nth_element(samples.begin(), p95, samples.end());
+  result.p95FrameTimeMs = *p95;
   return result;
 }
 
@@ -361,7 +391,24 @@ bool wait_for_frame_worker_private_for(FrameWorkerPhase phase, std::chrono::micr
 
 void wait_for_frame_worker_private(FrameWorkerPhase phase) noexcept {
   constexpr auto kWaitServiceInterval = std::chrono::milliseconds(1);
-  while (!wait_for_frame_worker_private_for(phase, kWaitServiceInterval)) {
+  while (!frame_worker_phase_reached(phase)) {
+    if (g_frameWorkerWaitCallback.load(std::memory_order_acquire) != nullptr) {
+      if (wait_for_frame_worker_private_for(phase, kWaitServiceInterval)) {
+        return;
+      }
+      continue;
+    }
+
+    std::unique_lock lock(g_frameWorker.mutex);
+    if (!g_frameWorker.started || g_frameWorker.threadId == std::this_thread::get_id()) {
+      return;
+    }
+    // With no timing service to run, sleep until the worker publishes this
+    // phase or a producer installs a callback.
+    g_frameWorker.cv.wait(lock, [phase] {
+      return frame_worker_phase_reached(phase) ||
+             g_frameWorkerWaitCallback.load(std::memory_order_acquire) != nullptr;
+    });
   }
 }
 
@@ -878,9 +925,8 @@ std::shared_ptr<PresentationImage> acquire_presentation_image(size_t slot, uint3
 constexpr uint32_t kPresentsInFlight = 2;
 std::array<std::atomic_bool, kPresentsInFlight> s_presentWorkDone{true, true};
 uint32_t s_presentIndex = 0;
-PresentClock::duration s_lastGetCurrentTextureDuration{};
 
-bool present_presentation_job(const PresentationJob& job) {
+bool present_presentation_job(const PresentationJob& job, size_t obsoleteJobs = 0) {
   ZoneScoped;
   // DIAGNOSTIC (AURORA_DEBUG_SKIP_SLOT_PRESENT): drop interpolated slots before any Dawn call, to
   // test whether the presenter's Dawn calls are what stall the frame worker.
@@ -956,9 +1002,12 @@ bool present_presentation_job(const PresentationJob& job) {
       }
       const auto getCurrentStarted = PresentClock::now();
       auto acquired = acquire_surface_texture();
-      s_lastGetCurrentTextureDuration = PresentClock::now() - getCurrentStarted;
-      acquireDuration =
-          std::chrono::duration_cast<std::chrono::nanoseconds>(PresentClock::now() - acquireStarted);
+      const auto acquireFinished = PresentClock::now();
+      const auto acquireWait =
+          std::chrono::duration_cast<std::chrono::nanoseconds>(getCurrentStarted - acquireStarted);
+      const auto surfaceAcquire =
+          std::chrono::duration_cast<std::chrono::nanoseconds>(acquireFinished - getCurrentStarted);
+      acquireDuration = acquireWait + surfaceAcquire;
       if (acquired) {
         const wgpu::CommandEncoderDescriptor encoderDescriptor{
             .label = "Presentation encoder",
@@ -1047,7 +1096,7 @@ bool present_presentation_job(const PresentationJob& job) {
                   std::chrono::duration<double, std::milli>(submitDuration).count(),
                   std::chrono::duration<double, std::milli>(scheduleWaitDuration).count(),
                   std::chrono::duration<double, std::milli>(presentDuration).count(),
-                  std::chrono::duration<double, std::milli>(s_lastGetCurrentTextureDuration).count(),
+                  std::chrono::duration<double, std::milli>(surfaceAcquire).count(),
               };
               for (int i = 0; i < 6; ++i) {
                 sums[i] += values[i];
@@ -1064,11 +1113,21 @@ bool present_presentation_job(const PresentationJob& job) {
               }
             }
             record_successful_present(
-                job.interpolated, job.logicalFrame, acquireDuration, encodeDuration,
-                finishDuration, submitDuration, presentDuration,
-                std::chrono::duration_cast<std::chrono::nanoseconds>(PresentClock::now() -
-                                                                     submissionStarted),
-                job.duplicated, job.slidPeriods, lateBy);
+                job.interpolated, job.logicalFrame,
+                {
+                    .surfaceLock = surfaceLockDuration,
+                    .acquire = acquireDuration,
+                    .acquireWait = acquireWait,
+                    .surfaceAcquire = surfaceAcquire,
+                    .encode = encodeDuration,
+                    .finish = finishDuration,
+                    .submit = submitDuration,
+                    .scheduleWait = scheduleWaitDuration,
+                    .present = presentDuration,
+                    .total = std::chrono::duration_cast<std::chrono::nanoseconds>(PresentClock::now() -
+                                                                                submissionStarted),
+                },
+                job.duplicated, job.slidPeriods, lateBy, obsoleteJobs);
           } else {
             Log.warn("Surface present failed: {}", static_cast<int>(presentStatus));
             request_surface_reconfigure();
@@ -1139,13 +1198,18 @@ void presenter_main() noexcept {
   if (!SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH)) {
     Log.warn("Could not raise the asynchronous presenter thread priority: {}", SDL_GetError());
   }
+  const bool coalesceOverdue = AURORA_ENV("AURORA_COALESCE_OVERDUE_PRESENTS") != nullptr;
   for (;;) {
     PresentationJob job;
+    size_t obsoleteJobs = 0;
     {
       std::unique_lock lock(g_presenter.mutex);
       g_presenter.cv.wait(lock, [] { return g_presenter.stop || !g_presenter.jobs.empty(); });
       if (g_presenter.stop && g_presenter.jobs.empty()) {
         break;
+      }
+      if (coalesceOverdue && g_presenter.jobs.size() > 1) {
+        obsoleteJobs = discard_obsolete_presents(g_presenter.jobs, PresentClock::now());
       }
       job = std::move(g_presenter.jobs.front());
       g_presenter.jobs.pop_front();
@@ -1153,7 +1217,7 @@ void presenter_main() noexcept {
     }
     g_presenter.cv.notify_all();
 
-    present_presentation_job(job);
+    present_presentation_job(job, obsoleteJobs);
 
     {
       std::lock_guard lock(g_presenter.mutex);
@@ -1328,6 +1392,7 @@ void encode_presentation_snapshot(const wgpu::CommandEncoder& encoder,
 #endif
 
 void shutdown() noexcept {
+  g_frameWorkerWaitCallback.store(nullptr, std::memory_order_release);
   stop_frame_worker();
 #ifdef AURORA_ENABLE_GX
   stop_presenter();
@@ -1912,7 +1977,7 @@ bool begin_frame() noexcept {
     // active frame unless a resize needs the real preparation result.
     if (!g_frameWorker.ready.load(std::memory_order_acquire)) {
       g_frameWorker.prepareAllowed = true;
-      g_frameWorker.cv.notify_one();
+      g_frameWorker.cv.notify_all();
       if (!waitForSurfacePreparation) {
         return true;
       }
@@ -1973,7 +2038,7 @@ void end_frame() noexcept {
     g_frameWorker.jobPending = true;
     g_frameWorker.prepareAllowed = false;
   }
-  g_frameWorker.cv.notify_one();
+  g_frameWorker.cv.notify_all();
 }
 } // namespace
 
@@ -2001,7 +2066,14 @@ const AuroraEvent* aurora_update() { return aurora::update(); }
 bool aurora_begin_frame() { return aurora::begin_frame(); }
 void aurora_end_frame() { aurora::end_frame(); }
 void aurora_set_frame_worker_wait_callback(AuroraFrameWorkerWaitCallback callback) {
-  aurora::g_frameWorkerWaitCallback.store(callback, std::memory_order_release);
+  AuroraFrameWorkerWaitCallback previous;
+  {
+    std::lock_guard lock(aurora::g_frameWorker.mutex);
+    previous = aurora::g_frameWorkerWaitCallback.exchange(callback, std::memory_order_acq_rel);
+  }
+  if (previous == nullptr && callback != nullptr) {
+    aurora::g_frameWorker.cv.notify_all();
+  }
 }
 void aurora_wait_for_frame_worker() { aurora::wait_for_frame_worker(); }
 bool aurora_wait_for_frame_worker_for(uint32_t timeoutMicros) {

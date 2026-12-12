@@ -60,6 +60,7 @@
 #include <aurora/gfx.h>
 #include <dolphin/gx/GXAurora.h>
 #include <dolphin/vi.h>
+#include "guest_frame_wait.h"
 
 // Defined in `runtime/src/hle/vi.cpp` (used by GX/VI HLE).
 extern std::atomic_bool g_auroraFrameActive;
@@ -71,15 +72,6 @@ namespace {
 
 // Defined below, beside the fatal-log machinery.
 std::string FormatHostStackTrace(unsigned framesToSkip = 0);
-
-void ServiceGuestTimingDuringAuroraFrameWait() {
-    // Aurora can block inside FIFO drains before control returns to GX HLE, for as long as a
-    // whole display period. Keep VI retraces, alarms and audio moving at wall-clock cadence here
-    // while still suppressing guest rescheduling and recursive Aurora work.
-    VI_HLE_ProcessRetracesDeferred(8);
-    OS_HLE_ProcessAlarmsDeferred(8);
-    Audio_HLE_PollDeferred();
-}
 
 #if defined(_WIN32)
 int __cdecl WindowsCrtReportHook(int reportType, char* message, int* returnValue) {
@@ -1375,7 +1367,6 @@ int RuntimeMain(int argc, char** argv) {
             RT_LOG(RT_TAG_RUNTIME) << "graphics backend: " << backendDisplayName(auroraInfo.backend)
                       << std::endl;
         }
-        aurora_set_frame_worker_wait_callback(ServiceGuestTimingDuringAuroraFrameWait);
         GxGuestWrite::InstallAuroraHooks();
 #if defined(_WIN32)
         Wup028Adapter::Initialize();
@@ -1404,6 +1395,7 @@ int RuntimeMain(int argc, char** argv) {
         Fiber::GuestFiberManager::Initialize();
         
         CpuContextScope cpuScope(&cpu);
+        GuestFrameWaitTimingScope frameWaitTiming(true);
 
         std::string label = entry->name;
         if (label.empty()) {
@@ -1415,6 +1407,7 @@ int RuntimeMain(int argc, char** argv) {
         g_lastEntryLabel = currentEntryLabel;
 
         InvokeIndirectCpu(entry->address, &cpu);
+        GuestFrameWaitTimingScope::RethrowPendingError();
         const uint32_t result = cpu.gpr[3];
         RT_LOG(RT_TAG_RUNTIME) << label << " => 0x" << std::hex << result << std::dec << " (" << result << ")" << std::endl;
         

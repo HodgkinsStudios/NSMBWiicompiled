@@ -3,6 +3,8 @@
 Thanks for helping out. This is a static recompilation of New Super Mario Bros. Wii
 for PC. Please read this before opening an issue or pull request.
 
+This fork prepares changes for eventual upstream review. Report fork-specific experimental behavior to the fork, identify the exact commit and distinguish it from the upstream release. See [regional verification](docs/REGIONAL_SUPPORT.md).
+
 ## Never share game files
 
 Do not attach, link to or paste disc images, ROMs, extracted game files (`.arc`,
@@ -20,10 +22,9 @@ Include:
 - **What happened** and **what you expected**.
 - **Steps to reproduce**: which world/level, what you pressed, and whether it
   happens every time.
-- **Log file**: `nsmbw_data\NSMBWCompiled.log` next to the exe. Attach the whole
-  file; don't paste a snippet.
+- **Log file**: `nsmbw_data/NSMBWCompiled.log` in the application data directory (Linux: `$XDG_DATA_HOME/WiiCompiled` or `~/.local/share/WiiCompiled`; Windows: the configured data directory). Review for personal paths or sensitive information before attaching the relevant run.
 - **Screenshot or short video** for anything visual.
-- **System**: Windows version, GPU and driver version.
+- **System**: OS/distribution and version, CPU and ISA target (v2/v3), GPU and driver/backend, disc ID and revision.
 - **Settings** you changed from the defaults (resolution scale, frame rate,
   HD textures on/off), if any.
 
@@ -45,7 +46,7 @@ before it has been discussed, since it may not fit the project's direction.
 - If you fix a bug, add an entry to `docs/issues.md`
   (Symptom / Root cause / Fix / Scope).
 - Do not include generated output (`build/`, `build_nsmbw/`, `generated_nsmbw/`)
-  or any game data.
+  or any game data, private testing packages or private checkpoint links.
 
 ## AI-assisted code
 

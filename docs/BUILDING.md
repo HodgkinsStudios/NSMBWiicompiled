@@ -1,8 +1,69 @@
 # Building and developing NSMBWiicompiled
 
-This page is for building the port from source and working on it. To play, download a release instead; see the [README](../README.md).
+This page is for building the port from source and working on it. For upstream releases see the [README](../README.md). Experimental fork builds require your own disc and local compilation.
 
 The game's PowerPC code is translated ahead of time into C++ by [WiiCompiled](https://github.com/patchzyy/Wiicompiled)'s translator, compiled natively, and rendered through [aurora](https://github.com/encounter/aurora). [`docs/MASTER_PLAN.md`](MASTER_PLAN.md) is the full plan and dated progress log; [`docs/issues.md`](issues.md) lists every bug fixed (Symptom / Root cause / Fix / Scope); [`CLAUDE.md`](../CLAUDE.md) has the working norms and the most useful debugging notes.
+
+## Regional Linux source builds
+
+The integrated fork provides eight disc-revision targets. See [regional verification](REGIONAL_SUPPORT.md) for evidence and limitations. A local build uses your original game files; never commit or redistribute disc images, extracted data, generated game code, compiled game libraries or saves. Use a normal user account, not root. The build may take substantial disk space and time.
+
+Install the Linux prerequisites in [Native Linux / AppImage](#native-linux--appimage-experimental), Clang/LLVM, CMake 3.25+, Ninja, Python 3, Git, curl and the .NET 8 SDK. First-time dependency downloads require network access. An optional initial CMake cache for an independently prepared offline dependency directory is `projects/nsmbw/tools/offline_cache.cmake`; set `NSMBW_OFFLINE_DEPS` before using it. From the repository root, prepare the pinned community map and extractor (only P1 does not need the map):
+
+```bash
+mkdir -p NSMBW-Maps .nsmbw-local/tools/nodtool
+# If a map already exists, verify its hash instead of replacing it.
+if [ ! -f NSMBW-Maps/address-map.txt ]; then
+  curl -fL https://raw.githubusercontent.com/NSMBW-Community/NSMBW-Maps/e681c0654b4965cd32847274347efbe2fe34c6b4/address-map.txt \
+    -o NSMBW-Maps/address-map.txt
+fi
+test "$(git hash-object NSMBW-Maps/address-map.txt)" = e93c976f9d99ee213f64d2f271aa28d7579fccac
+# Stop if the preceding verification fails; do not use an unverified map.
+cmake "-DOUT=$PWD/.nsmbw-local/tools/nodtool" -P projects/nsmbw/linux/fetch_nodtool.cmake
+export NSMBW_OFFLINE_NODTOOL_DIR="$PWD/.nsmbw-local/tools/nodtool"
+export CMAKE_BUILD_PARALLEL_LEVEL=2
+```
+
+The driver accepts an ISO, WBFS, RVZ or an extracted partition containing `sys/` and `files/` (or its parent containing `DATA/`). The same applies to its reference-disc options. Extract ZIP and 7z containers first. Temporary extractions are removed after the build, and the launcher separately caches image imports. No ISO conversion is needed for RVZ.
+
+| Target | Reference inputs | Additional local-build flags |
+| --- | --- | --- |
+| `P1` | None | None |
+| `E1`, `E2`, `P2`, `J2` | P1 (`--pal-disc`) | None |
+| `J1` | P1 (`--pal-disc`) | `--experimental-j1` |
+| `K` | P1 and P2 (`--pal-disc`, `--p2-disc`) | `--experimental-k` |
+| `W` | P1, P2 and K (`--pal-disc`, `--p2-disc`, `--k-disc`) | `--experimental-w` |
+
+P1 may be reused if its reference code has already been imported and verified. Build from the repository root, replacing example paths with your own files:
+
+```bash
+# P1 (existing PAL target)
+python3 projects/nsmbw/tools/build_from_disc_linux.py "/path/to/P1.wbfs" \
+  --version P1 --isa v2 --threads 2
+# E2, E1, P2 or J2: substitute both the file path and target
+python3 projects/nsmbw/tools/build_from_disc_linux.py "/path/to/E2.wbfs" \
+  --version E2 --pal-disc "/path/to/P1.wbfs" --isa v2 --threads 2
+# J1, directly from an RVZ
+python3 projects/nsmbw/tools/build_from_disc_linux.py "/path/to/J1.rvz" \
+  --version J1 --pal-disc "/path/to/P1.wbfs" --experimental-j1 --isa v3 --threads 2
+# Korea
+python3 projects/nsmbw/tools/build_from_disc_linux.py "/path/to/K.wbfs" \
+  --version K --pal-disc "/path/to/P1.wbfs" --p2-disc "/path/to/P2.wbfs" \
+  --experimental-k --isa v3 --threads 2
+# Asia/Taiwan
+python3 projects/nsmbw/tools/build_from_disc_linux.py "/path/to/W.wbfs" \
+  --version W --pal-disc "/path/to/P1.wbfs" --p2-disc "/path/to/P2.wbfs" \
+  --k-disc "/path/to/K.wbfs" --experimental-w --isa v3 --threads 2
+```
+
+`v3` requires full x86-64-v3 CPU support; `v2` is the compatibility target. The new regional development builds were smoke-tested on v3; see the regional evidence for limits on v2 and Windows. Use the resulting per-target build directory and a separate XDG data profile, for example:
+
+```bash
+XDG_DATA_HOME="$HOME/nsmbw-tests/J1" \
+  ./build-linux-nsmbw-J1-v3/NSMBWCompiled --disc "/path/to/J1.rvz"
+```
+
+The root `build_nsmbw_linux.sh` remains the single-disc E2 candidate helper. It is **not** the universal regional driver; the explicit reference-verified E2 path above is preferred for contribution verification. Do not bypass the experimental packaging safeguards. The additional targets are for local builds, and publishing this source does not constitute an upstream binary release.
 
 ## How this differs from decompilation
 
@@ -24,7 +85,7 @@ The game's PowerPC code is translated ahead of time into C++ by [WiiCompiled](ht
 
 Prerequisites (from `translator/README.md`): .NET 8 SDK, CMake ≥ 3.16, Ninja, Clang/LLVM (LLVM-MinGW targeting `x86-64-v3` is the tested path; MSVC is not), and a checkout of NSMBW-Decomp *inside* this directory (`NSMBW-Decomp/`, gitignored) holding `original/wiimj2d.dol` and the four `original/*.rel` files from your own dump. The manifests read `NSMBW-Decomp/original/`.
 
-There's no one-command build yet. From the repo root:
+The following is the original manual translation and build procedure. For automated Linux builds, see [regional Linux source builds](#regional-linux-source-builds) or the [E2 root build helper](#usa-revision-2-e2--experimental-contribution). From the repo root:
 
 ```bash
 # 1. Translate main.dol (start = the DOL entry point) and each REL (start = its _prolog).
@@ -76,8 +137,94 @@ sudo apt-get install clang cmake ninja-build pkg-config libasound2-dev libpulse-
   libgl1-mesa-dev libudev-dev libfreetype-dev libpng-dev zlib1g-dev file
 ```
 
-Run the translation steps above **on Linux**; the data initializer's assembly
-uses the host platform's object format. Put the generated runtime header where
+For a clean native build, the Linux driver automates the existing translator
+and CMake steps. See [regional Linux source builds](#regional-linux-source-builds) for all eight targets and direct image input. Install the .NET 8 SDK (check `dotnet --list-sdks`); the build
+also needs network access for NuGet and the native dependencies on the first
+run. Extract your own disc's data partition with Dolphin or nodtool first.
+Pass the folder containing `sys/` and `files/`, or its parent containing `DATA/`.
+
+```bash
+# PAL rev 1 (SMNP01): compatible x86-64-v2 build, suitable for older CPUs
+python3 projects/nsmbw/tools/build_from_disc_linux.py "/path/to/PAL/DATA" --version P1 --isa v2
+./build-linux-nsmbw-P1-v2/NSMBWCompiled --disc "/path/to/PAL/DATA"
+
+# USA rev 1 (SMNE01): requires PAL reference code and the community address map
+# Place the existing community address-map.txt in NSMBW-Maps/address-map.txt.
+python3 projects/nsmbw/tools/build_from_disc_linux.py "/path/to/USA/DATA" --version E1 \
+  --pal-disc "/path/to/PAL/DATA" --isa v2
+./build-linux-nsmbw-E1-v2/NSMBWCompiled --disc "/path/to/USA/DATA"
+```
+
+The driver validates the disc ID/revision, extracts the DOL and four RELs with
+the existing unpacking tool, refuses to overwrite different reference code,
+passes all four REL manifests to each translation for cross-module relocation,
+and generates the combined data initializer and shard manifest. The USA mapping
+step uses the existing PAL code (or `--pal-disc`) and
+`NSMBW-Maps/address-map.txt`. It keeps P1/E1 generated code separate and defaults
+to v2. Use `--isa v3` on AVX2/FMA-capable systems, `--threads 2` on low-memory
+systems, `--translate-only` to stop before native compilation, or `--build-dir`
+to set a custom build directory. To rebuild after host-only C++ changes, use
+the existing CMake helper directly with the same version and ISA. Keep disc
+files and generated game code local; do not add them to Git.
+
+### USA revision 2 (E2) — experimental contribution
+
+E2 is a **development target**, not a supported release yet. P1/E1 remain separate targets. Both launchers detect the disc revision and require its exact game library. Linux E2 gameplay has been demonstrated; both Windows v2 and v3 candidates cross-compiled but have not been run on Windows. See [regional verification](REGIONAL_SUPPORT.md).
+
+For Ubuntu/Debian x86-64, the root helper manages local dependencies, disc extraction, translation and compilation:
+
+```bash
+bash build_nsmbw_linux.sh --isa v2 "/path/to/own-rev2.wbfs"
+# Or choose v3 (full x86-64-v3 support) or both.
+# For runtime-only edits with matching generated outputs:
+bash build_nsmbw_linux.sh --isa v2 --reuse-translated "/path/to/own-rev2.wbfs"
+```
+
+The helper also accepts an ISO, RVZ or extracted DATA folder, uses vendor SDL3 3.4.4 static PIC, and keeps separate ISA build directories. `--use-installed-tools` skips the system-package installer; `--no-launch` skips launching. Use a separate test data directory and back up existing saves (E1 and E2 share the USA title ID). Windows requires a supported graphics driver and the [Microsoft Visual C++ v14 x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/).
+
+The lower-level steps remain available:
+
+```bash
+# Optional: inspect/stage only, without .NET or the PAL reference.
+python3 projects/nsmbw/tools/build_from_disc_linux.py /path/to/USA-rev2/DATA \
+  --version E2 --import-only
+# Optional: structural audit + isolated UNVERIFIED candidate tables, no PAL/.NET.
+# Requires the community map described below.
+python3 projects/nsmbw/tools/build_from_disc_linux.py /path/to/USA-rev2/DATA \
+  --version E2 --prepare-e2
+# Private native boot testing with your E2 disc and the community map.
+python3 projects/nsmbw/tools/build_from_disc_linux.py /path/to/USA-rev2/DATA \
+  --version E2 --experimental-e2 --isa v2
+./build-linux-nsmbw-E2-candidate-v2/NSMBWCompiled --disc /path/to/USA-rev2/DATA
+
+# Run the PAL reference comparison and build through the regular path.
+python3 projects/nsmbw/tools/build_from_disc_linux.py /path/to/USA-rev2/DATA \
+  --version E2 --pal-disc /path/to/PAL-rev1/DATA --isa v2
+```
+
+Use the [community NSMBW-Maps address-map.txt](https://github.com/NSMBW-Community/NSMBW-Maps/blob/master/address-map.txt)
+with P1, E1 and E2 entries (E2 extends E1). The generator composes both range
+sets before emitting the compile-time P1-to-E2 map. A bounded E2-only overlay
+corrects the `d_basesNP` BSS displacement, without editing the external map
+or changing P1/E1 mappings. The E2 generator checks the original REL section
+and all 13 currently affected native data references against relocation
+operands. See [mapping evidence](E2_SUPPORT.md#mapping-verification). The E2 driver validates
+the DOL entry/SDA bases and each REL's prolog offset, fix size, BSS size and
+aligned resident length against the supplied revision's measured layout. The
+mapping comparison still requires the original P1 reference. `--prepare-e2`
+checks REL imports/relocations and boot constructor targets, then writes
+`function_map.candidate.txt` and `generated_nsmbw-E2-candidate/` separately
+from the normal build inputs. With `--experimental-e2`, the driver translates
+those candidate inputs and selects them explicitly in CMake. Add
+`--translate-only` to generate all five translation outputs, the combined
+initializer, runtime config and shards without compiling C++. The candidate
+build carries a marker that makes the normal Linux and Windows packaging paths reject experimental E2 outputs. Normal E2
+builds still run the PAL reference comparison, which reports exact raw word
+matches, differences and unavailable words without proving semantic
+equivalence. E2 saves use the USA
+Wii title ID, as E1 does; back up existing saves before testing. See [regional verification](REGIONAL_SUPPORT.md) for evidence and limitations.
+
+For manual builds, the generated initializer assembly selects ELF or COFF using the target compiler, so the same generated blobs can be used on Linux or Windows. Put the generated runtime header where
 the shared runtime includes it:
 
 ```bash
@@ -108,10 +255,22 @@ press **Play**. Later launches use the saved copy. Hold Shift at launch or pass
 `NSMBW_SETUP_SHOW=1` forces the window.
 
 Saves, settings and controls use `$XDG_DATA_HOME/WiiCompiled`, defaulting to
-`~/.local/share/WiiCompiled`. Imported discs are in `discs/E1` or `discs/P1`.
+`~/.local/share/WiiCompiled`. New image imports are cached in `discs/images/` using a receipt keyed by the source path, size and modification time. Existing extracted folders can still be selected directly.
 Logs, caches and HD textures are in `nsmbw_data/` under that directory.
 The existing `portable.txt` mode also works for a writable unpacked installation;
 do not put that marker inside an AppImage.
+
+For a local comparison, keep the existing profile and use a new XDG data directory. The testing-only packager can stage local v2 and v3 outputs. Keep the launch helper, checksum manifest and all parts beside each other. A copied profile includes settings, controls and the USA save. It excludes shader caches, so seed both runs equivalently when comparing performance.
+
+```bash
+bash launch_nsmbw_linux.sh --isa v2 --disc "/path/to/own-rev2.wbfs" \
+  --copy-profile "$HOME/.local/share" --profile "$HOME/nsmbw-e2-test" \
+  --capture "$HOME/nsmbw-e2-test.zip" --capture-mode full
+```
+
+Use `--capture-mode light` for aggregate pacing and `--capture-mode audio` or `graphics` to focus on those subsystems. Full capture records guest frames, presentation and VI retraces. A crash capture records the error and the recent guest timing events. Review captures before sharing them. The playtest package is built locally from the developer's own disc and is excluded from the upstream source export.
+
+Pass both `--from-ns` and `--to-ns` to `summarize_present_trace.py` to measure a fixed interval of the trace. `observation` reports cadence over the entire window and the gaps at its edges. The interval and phase distributions use complete presentation intervals within that window.
 
 Install the x86-64 `linuxdeploy` AppImage and its `appimage` output plugin from
 [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy/releases) and
@@ -137,9 +296,7 @@ The launcher and packaging checks do not need a game disc:
 cmake -S runtime/tests/linux -B build-linux-tests -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 cmake --build build-linux-tests --parallel 4
-./build-linux-tests/fiber_stack
-./build-linux-tests/memory_fault
-python3 projects/nsmbw/tools/test_expand_embeds.py
+ctest --test-dir build-linux-tests --output-on-failure
 python3 projects/nsmbw/tools/test_linux_launcher.py build-linux-tests
 python3 projects/nsmbw/tools/test_run_nsmbw_linux.py
 ```
@@ -156,14 +313,21 @@ python3 projects/nsmbw/tools/run_nsmbw_linux.py --build-dir build-linux-nsmbw \
   --tag smoke --seconds 120 --shot-every 10 --env NSMBW_LOG_STATE_CHANGES=1
 ```
 
-It writes `build-linux-nsmbw/nsmbw_smoke.err.log` (combined stdout/stderr) and,
-when a screenshot tool is available (`scrot`, `ffmpeg`'s x11grab or
-`gnome-screenshot`), PNGs to `build-linux-nsmbw/shots/`. Scene changes are printed
-as `[scene] profile=0x.. NAME`. Screenshots are best effort: a headless runner
-has no display, and a failing tool disables them without failing the run. A run
-that reaches its time limit exits 0; a launcher that exits early passes its exit
-code through, so a crash is visible in CI. `--launcher <path>` targets a portable
-copy. The harness is tested without a game by `test_run_nsmbw_linux.py`.
+It writes `nsmbw_smoke.err.log` and best-effort screenshots to the build directory. Scene changes are printed as `[scene] profile=0x.. NAME`. A run that reaches its time limit exits 0; a launcher that exits early passes its exit code through. `--launcher <path>` targets a portable copy. The harness is tested without a game by `test_run_nsmbw_linux.py`.
+
+For a network-free core test run, use the vendored libco and toml11 only:
+
+```bash
+cmake -S runtime/tests/linux -B build-linux-core-tests -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DNSMBW_LINUX_CORE_TESTS_ONLY=ON
+cmake --build build-linux-core-tests --parallel 4
+ctest --test-dir build-linux-core-tests --output-on-failure
+```
+
+This exercises the fiber stack, memory fault handler, XDG/config paths, build
+driver orchestration (mocked translator calls), and binary embed expansion. It
+is not a replacement for the launcher, actual translation or gameplay tests.
 
 ### Windows package
 
@@ -178,11 +342,11 @@ This writes `dist\NSMBWCompiled-v<version>-<commit>.zip` from the release build 
 - `wii_bootstrap\`, the files a fresh emulated NAND is seeded with
 - `PLAYING.txt`, setup instructions for the player
 
-On first launch the launcher shows a setup window (`runtime/src/product/nsmbw_launcher_setup.cpp`; all builds since 2026-11-14): the disc (a disc image, extracted next to the exe with the bundled DolphinTool.exe, or a folder already extracted with Dolphin), an optional HD texture pack, and a placeholder for Riivolution mods. The disc ID in `sys\boot.bin` chooses the game DLL; a disc this build has no DLL for (USA today) is named and refused. It reopens when Shift is held while starting the game. `NSMBW_SETUP_IMAGE=<rvz>`, `NSMBW_SETUP_FOLDER=<folder>` and `NSMBW_SETUP_TEXTURES=<dir>` script it, and `NSMBW_SETUP_SHOW=1` forces the window. Release builds have no console window and log to `nsmbw_data\NSMBWCompiled.log`, and they need a D3D12 or Vulkan GPU. Since 2026-11-14 the game is a DLL, `NSMBWCompiled-P1.dll` (P1 = PAL rev 1), and `NSMBWCompiled.exe` is a small launcher (`runtime/src/product/nsmbw_launcher.cpp`) that checks the CPU, loads the right DLL and calls its `NsmbwGameMain()`. Building the `NSMBWCompiled` target builds both. The main DLL needs an AVX2 CPU (it targets `x86-64-v3`); the compat DLL below removes that requirement. To profile, resolve against the DLL (`resolve_profile.py`'s default), not the exe. `package_nsmbw.ps1 -Private` builds the developer's own no-setup folder instead, which contains the game and must never be shared.
+On first launch the launcher shows a setup window (`runtime/src/product/nsmbw_launcher_setup.cpp`; all builds since 2026-11-14): the disc (a disc image, extracted using the bundled extractor (nodtool for WBFS/ISO in the E2 candidate, DolphinTool for existing packages/formats), or a previously extracted folder), an optional HD texture pack, and a placeholder for Riivolution mods. The disc ID in `sys\boot.bin` chooses the game DLL; a disc this build has no matching DLL for is named and refused. It reopens when Shift is held while starting the game. `NSMBW_SETUP_IMAGE=<rvz>`, `NSMBW_SETUP_FOLDER=<folder>` and `NSMBW_SETUP_TEXTURES=<dir>` script it, and `NSMBW_SETUP_SHOW=1` forces the window. Release builds have no console window and log to `nsmbw_data\NSMBWCompiled.log`, and they need a D3D12 or Vulkan GPU. Since 2026-11-14 the game is a DLL, `NSMBWCompiled-P1.dll` (P1 = PAL rev 1), and `NSMBWCompiled.exe` is a small launcher (`runtime/src/product/nsmbw_launcher.cpp`) that checks the CPU, loads the right DLL and calls its `NsmbwGameMain()`. Building the `NSMBWCompiled` target builds both. The main DLL needs an AVX2 CPU (it targets `x86-64-v3`); the compat DLL below removes that requirement. To profile, resolve against the DLL (`resolve_profile.py`'s default), not the exe. `package_nsmbw.ps1 -Private` builds the developer's own no-setup folder instead, which contains the game and must never be shared.
 
 ### Other game versions (USA rev 1, "E1")
 
-Work in progress: the USA DLL builds and boots, but does not reach the title yet. Every guest address in the C++ is written as a PAL address; `runtime/include/nsmbw_va.h` maps them for another version. Steps, from the repo root (Python with `-I`; the USA disc extracted with Dolphin):
+The upstream E1 implementation has reached title, map and levels (see [issues log](issues.md)); the fork maintainer has also reported full-game Linux verification (see [regional verification](REGIONAL_SUPPORT.md)). Every guest address in the C++ is written as a PAL address; `runtime/include/nsmbw_va.h` maps them for another version. Steps, from the repo root (Python with `-I`; the USA disc extracted with Dolphin):
 
 ```
 python -I projects/nsmbw/tools/unpack_game_code.py <extracted USA disc> NSMBW-Versions/E1
@@ -247,3 +411,31 @@ All diagnostics are off unless their environment variable is set. `CLAUDE.md` ha
 | `NSMBW_LOG_INPUT=1` | each change in the keyboard sample handed to `KPADRead` |
 | `NSMBW_LOG_OPTIONS_MENU=1`, `NSMBW_FIRST_LAUNCH_OPTIONS=1` | options menu opens / closes; force the first-launch open |
 | `NSMBW_SHOW_BOOT_SCREENS=1` | keep the Wii Remote strap and controller screens at boot |
+
+For frame profiling, set `AURORA_LOG_PRESENT_TIMES=1`, `AURORA_LOG_STAGING_WAIT=1` and `AURORA_LOG_WORKER_TIMING=1`. The current default uses cooperative staging waits and original static EFB bindings; `AURORA_STAGING_BUSY_POLL=1` restores the old wait for comparison, and `AURORA_REUSE_EFB_BIND_GROUPS=1` opts into experimental binding reuse. Leave both switches unset for the default. Use `summarize_present_trace.py` to compare matched scenes and settings; see [regional verification](REGIONAL_SUPPORT.md) for limits on performance claims.
+
+`NSMBW_FRAME_WAIT_TIMING=1` enables experimental NSMBW guest timing while the producer waits for the graphics worker. `NSMBW_SKIP_FRAME_WAIT_TIMING=1` selects the baseline and takes precedence if both variables are set. Use matching profiles, cache state, API, driver, present mode, rendering settings and input. Compare guest cadence, presentation cadence, FIFO waits, retrace deadlines and audio debt for the same scene.
+
+### Direct RVZ input and private Japanese revision 1 builds
+
+The Linux launcher already imports RVZ, ISO and WBFS through bundled nodtool. The root
+E2 helper now accepts RVZ too. The regional Python build driver accepts images directly
+using the same pinned Linux nodtool (no conversion to ISO). Pass `--nodtool` with the
+pinned binary, set `NSMBW_OFFLINE_NODTOOL_DIR` to its directory, or use the root helper's
+`.nsmbw-local/tools/nodtool/nodtool`. Extract outer ZIP/7z archives first. Temporary disc
+extractions are removed when the driver exits; the original image is not changed.
+
+```bash
+# Inspect/import genuine SMNJ01 revision 1 without translating.
+python3 projects/nsmbw/tools/build_from_disc_linux.py "/path/to/Japan-rev1.rvz" \
+  --version J1 --nodtool /path/to/nodtool --import-only
+# Translate and build a local J1 native target (P1 original reference + pinned map required).
+python3 projects/nsmbw/tools/build_from_disc_linux.py "/path/to/Japan-rev1.rvz" \
+  --version J1 --nodtool /path/to/nodtool --pal-disc /path/to/PAL-rev1/DATA \
+  --experimental-j1 --isa v3
+```
+
+Use a separate XDG test data directory: both Japanese revisions have the original
+SMNJ NAND title identity. J1 has native Linux v3 smoke and maintainer-reported full-game verification; public packaging is still blocked pending further review.
+The Windows setup prefers the pinned nodtool for RVZ if present, with its existing
+DolphinTool fallback retained. Windows runtime behavior has not yet been tested.

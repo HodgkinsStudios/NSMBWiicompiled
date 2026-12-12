@@ -315,16 +315,21 @@ static std::atomic<bool> s_inAdvanceRetrace{false};
 // end the freshly pre-warmed empty frame and show it as a black frame group.
 static std::atomic<bool> s_presentSequenceActive{false};
 
-void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool serviceAurora) {
+void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool serviceAurora,
+                    Clock::duration::rep skippedPeriods = 0) {
     // Prevent re-entry - this can happen if OSWakeupThread triggers SelectThread
     // which goes idle and calls ProcessTimerEvents again
     if (s_inAdvanceRetrace.exchange(true)) {
         return;
     }
+    struct RetraceGuard {
+        ~RetraceGuard() { s_inAdvanceRetrace.store(false, std::memory_order_release); }
+    } retraceGuard;
     
     uint32_t preCb = 0;
     uint32_t postCb = 0;
     uint32_t retraceValue = 0;
+    std::chrono::nanoseconds retraceInterval{};
     bool hasXfbReady = false;
     uint32_t readyXfb = 0;
     uint32_t currentFb = 0;
@@ -358,12 +363,24 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
         currentFb = g_vi.currentFrameBuffer;
         g_vi.lastRetrace = retraceStamp;
         retraceValue = g_vi.retraceCount;
+        retraceInterval = g_vi.retraceInterval;
         preCb = g_vi.preRetraceCallback;
         postCb = g_vi.postRetraceCallback;
         hasXfbReady = g_vi.hasValidXfb;
         readyXfb = g_vi.readyXfb;
         isBlack = g_vi.black;
         WriteGuestStateLocked();
+    }
+
+    static const bool logPacing = std::getenv("NSMBW_LOG_FRAME_PACING") != nullptr;
+    if (logPacing) {
+        const auto ns = [](Clock::time_point point) {
+            return static_cast<long long>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(point.time_since_epoch()).count());
+        };
+        RT_LOGF(RT_TAG_VI, "[retrace] t_ns=%lld deadline_ns=%lld period_ns=%lld count=%u skipped=%lld\n",
+                ns(Clock::now()), ns(retraceStamp), static_cast<long long>(retraceInterval.count()),
+                retraceValue, static_cast<long long>(skippedPeriods));
     }
 
     // Wake up threads sleeping on the VI retrace queue (VIWaitForRetrace).
@@ -450,32 +467,14 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
         }
     }
 
-    // Clear re-entry guard
-    s_inAdvanceRetrace.store(false);
-}
-
-// TEMPORARY diagnostic for investigating func_801AF710's VI_HLE_PollRetrace-driven hang.
-// Remove once that investigation is resolved.
-namespace {
-std::atomic<uint64_t> g_diagAdvanceDueRetracesCalls{0};
-std::atomic<uint64_t> g_diagCatchUpIterations{0};
-std::atomic<uint64_t> g_diagResyncEvents{0};
 }
 
 bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
 {
     bool advancedAny = false;
-    const uint64_t callN = g_diagAdvanceDueRetracesCalls.fetch_add(1, std::memory_order_relaxed);
-    if (callN < 20 || callN % 100000 == 0) {
-        RT_LOGF(RT_TAG_VI, "diag AdvanceDueRetraces: call #%llu catchUpIters=%llu resyncs=%llu\n",
-                static_cast<unsigned long long>(callN),
-                static_cast<unsigned long long>(g_diagCatchUpIterations.load(std::memory_order_relaxed)),
-                static_cast<unsigned long long>(g_diagResyncEvents.load(std::memory_order_relaxed)));
-    }
-
     for (int catchUpCount = 0; catchUpCount < maxToProcess; ++catchUpCount) {
-        g_diagCatchUpIterations.fetch_add(1, std::memory_order_relaxed);
         Clock::time_point target;
+        Clock::duration::rep skippedPeriods = 0;
         auto now = Clock::now();
         {
             std::lock_guard<std::mutex> lock(g_viMutex);
@@ -499,7 +498,7 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
             const auto gapIntervals = (now - g_vi.lastRetrace) / g_vi.retraceInterval;
             if (gapIntervals > maxToProcess) {
                 g_vi.lastRetrace = now - g_vi.retraceInterval;
-                g_diagResyncEvents.fetch_add(1, std::memory_order_relaxed);
+                skippedPeriods = gapIntervals - 1;
             }
             target = g_vi.lastRetrace + g_vi.retraceInterval;
             if (now < target) {
@@ -508,7 +507,7 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
         }
 
 
-        AdvanceRetrace(ctx, target, serviceAurora);
+        AdvanceRetrace(ctx, target, serviceAurora, skippedPeriods);
         advancedAny = true;
     }
 
@@ -701,6 +700,7 @@ void VI_HLE_SetMatchDisplayRate(bool enabled) {
 }
 
 void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
+    GuestFrameWaitTimingScope::RethrowPendingError();
     if (s_presentSequenceActive.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
@@ -784,6 +784,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
     static Clock::time_point s_prevFrameDone{};
     const auto endFrameStart = Clock::now();
     aurora_end_frame();
+    GuestFrameWaitTimingScope::RethrowPendingError();
     const auto endFrameDone = Clock::now();
     if (paceToRetrace && s_prevFrameDone != Clock::time_point{}) {
         const bool late = !paceThisFrame && retracesElapsedForStats >= 2;
